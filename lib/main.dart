@@ -1,4 +1,6 @@
 import 'package:material_ui/material_ui.dart';
+import 'models/food_item.dart';
+import 'services/database_service.dart';
 
 void main() {
   runApp(const EarlsOrderApp());
@@ -119,9 +121,29 @@ class EarlsOrderApp extends StatelessWidget {
   }
 }
 
-/// Preview screen matching the Earls Theme
-class EarlsHomePreview extends StatelessWidget {
+/// Preview screen matching the Earls theme and displaying seeded SQLite items.
+class EarlsHomePreview extends StatefulWidget {
   const EarlsHomePreview({super.key});
+
+  @override
+  State<EarlsHomePreview> createState() => _EarlsHomePreviewState();
+}
+
+class _EarlsHomePreviewState extends State<EarlsHomePreview> {
+  late final Future<List<FoodItem>> _itemsFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _itemsFuture = _loadAndVerifySeededItems();
+  }
+
+  /// Loads seeded food items from SQLite and prints count for quick verification.
+  Future<List<FoodItem>> _loadAndVerifySeededItems() async {
+    final items = await DatabaseService.instance.getAllFoodItems();
+    debugPrint('Seeded food items count: ${items.length}');
+    return items;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -163,58 +185,79 @@ class EarlsHomePreview extends StatelessWidget {
           Container(
             width: double.infinity,
             color: const Color(0xFF232220),
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 44),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
             child: Column(
               children: [
                 Text(
-                  'Globally Inspired.\nLocally Adored. Made\nFor Every Moment.',
+                  'Globally Inspired.\nLocally Adored.',
                   textAlign: TextAlign.center,
                   style: textTheme.headlineMedium?.copyWith(
                     color: Colors.white,
                   ),
                 ),
-                const SizedBox(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      'Daily Menu & Order Budget',
-                      style: textTheme.bodyMedium?.copyWith(
-                        color: Colors.white.withValues(alpha: 0.9),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    const Icon(
-                      Icons.arrow_forward,
-                      size: 16,
-                      color: Colors.white,
-                    ),
-                  ],
+                const SizedBox(height: 10),
+                Text(
+                  'SQLite Seeding Verification',
+                  style: textTheme.bodyMedium?.copyWith(
+                    color: Colors.white.withValues(alpha: 0.85),
+                  ),
                 ),
               ],
             ),
           ),
           Expanded(
-            child: Container(
-              width: double.infinity,
-              color: const Color(0xFFECEBE7),
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    'MENU + ORDER PLANS',
-                    textAlign: TextAlign.center,
-                    style: textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    'Curate daily selections within your target budget and track saved order plans.',
-                    textAlign: TextAlign.center,
-                    style: textTheme.bodyMedium,
-                  ),
-                ],
-              ),
+            child: FutureBuilder<List<FoodItem>>(
+              future: _itemsFuture,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snapshot.hasError) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text('Error loading items: ${snapshot.error}'),
+                    ),
+                  );
+                }
+
+                final items = snapshot.data ?? const <FoodItem>[];
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                      child: Text(
+                        'SEEDED MENU ITEMS (${items.length})',
+                        style: textTheme.titleMedium,
+                      ),
+                    ),
+                    Expanded(
+                      child: ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                        itemCount: items.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 8),
+                        itemBuilder: (context, index) {
+                          final item = items[index];
+                          return Card(
+                            child: ListTile(
+                              title: Text(item.name),
+                              subtitle: Text(item.category),
+                              trailing: Text(
+                                '\$${item.price.toStringAsFixed(2)}',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF1A1A1A),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         ],
