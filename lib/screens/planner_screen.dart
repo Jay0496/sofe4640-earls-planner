@@ -1,13 +1,14 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../models/food_item.dart';
+import '../models/order_plan.dart';
 import '../services/database_service.dart';
 import '../theme/earls_theme.dart';
 import '../utils/date_formatter.dart';
 import 'order_history_screen.dart';
 
-/// Main planner screen for setting a daily target cost, picking a date,
-/// selecting budget-capped food items, and saving order plans.
+/// Main planner screen for managing menu items, setting a daily target cost,
+/// picking a date, selecting budget-capped food items, and saving plans.
 class PlannerScreen extends StatefulWidget {
   const PlannerScreen({super.key});
 
@@ -23,6 +24,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
   DateTime _selectedDate = DateTime.now();
   List<FoodItem> _foodItems = const <FoodItem>[];
   final Map<int, int> _selectedQuantities = <int, int>{};
+  int? _editingPlanId;
 
   bool _isLoading = true;
   bool _isSaving = false;
@@ -41,10 +43,19 @@ class _PlannerScreenState extends State<PlannerScreen> {
     super.dispose();
   }
 
+  /// Loads all menu items from SQLite and prunes any removed item IDs.
   Future<void> _loadFoodItems() async {
     try {
       final List<FoodItem> items = await DatabaseService.instance
           .getAllFoodItems();
+      final Set<int> validIds = items
+          .map((FoodItem item) => item.id)
+          .whereType<int>()
+          .toSet();
+      _selectedQuantities.removeWhere(
+        (int itemId, _) => !validIds.contains(itemId),
+      );
+
       if (!mounted) return;
       setState(() {
         _foodItems = items;
@@ -135,6 +146,196 @@ class _PlannerScreenState extends State<PlannerScreen> {
     });
   }
 
+  /// Opens a dialog to add a new menu item or edit an [existing] food item.
+  Future<void> _openFoodItemDialog({FoodItem? existing}) async {
+    final TextEditingController nameController = TextEditingController(
+      text: existing?.name ?? '',
+    );
+    final TextEditingController categoryController = TextEditingController(
+      text: existing?.category ?? 'Mains',
+    );
+    final TextEditingController priceController = TextEditingController(
+      text: existing != null ? existing.price.toStringAsFixed(2) : '',
+    );
+    String? formError;
+
+    final bool? saved = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setDialogState) {
+            return AlertDialog(
+              title: Text(
+                existing == null ? 'Add Menu Item' : 'Edit Menu Item',
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: nameController,
+                      decoration: const InputDecoration(labelText: 'Item Name'),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: categoryController,
+                      decoration: const InputDecoration(labelText: 'Category'),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: priceController,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      decoration: const InputDecoration(
+                        labelText: 'Price (\$)',
+                        prefixText: '\$ ',
+                      ),
+                    ),
+                    if (formError != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        formError!,
+                        style: const TextStyle(
+                          color: Color(0xFF93000A),
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  onPressed: () async {
+                    final String name = nameController.text.trim();
+                    final String category = categoryController.text.trim();
+                    final double? price = double.tryParse(
+                      priceController.text.trim(),
+                    );
+
+                    if (name.isEmpty || category.isEmpty) {
+                      setDialogState(() {
+                        formError = 'Name and category are required.';
+                      });
+                      return;
+                    }
+                    if (price == null ||
+                        price.isNaN ||
+                        price.isInfinite ||
+                        price < 0) {
+                      setDialogState(() {
+                        formError = 'Enter a valid price (0.00 or higher).';
+                      });
+                      return;
+                    }
+
+                    try {
+                      if (existing == null) {
+                        await DatabaseService.instance.insertFoodItem(
+                          FoodItem(
+                            name: name,
+                            category: category,
+                            price: price,
+                          ),
+                        );
+                      } else {
+                        await DatabaseService.instance.updateFoodItem(
+                          FoodItem(
+                            id: existing.id,
+                            name: name,
+                            category: category,
+                            price: price,
+                          ),
+                        );
+                      }
+                      if (!dialogContext.mounted) return;
+                      Navigator.of(dialogContext).pop(true);
+                    } catch (e) {
+                      setDialogState(() {
+                        formError = 'Could not save item: $e';
+                      });
+                    }
+                  },
+                  child: const Text('Save'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    nameController.dispose();
+    categoryController.dispose();
+    priceController.dispose();
+
+    if (saved == true) {
+      await _loadFoodItems();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              existing == null ? 'Added menu item.' : 'Updated menu item.',
+            ),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+    }
+  }
+
+  /// Deletes [item] from SQLite after confirming with the user.
+  Future<void> _deleteFoodItem(FoodItem item) async {
+    if (item.id == null) return;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: const Text('Delete Menu Item'),
+          content: Text('Delete "${item.name}" from the menu?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Delete'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true) return;
+
+    try {
+      await DatabaseService.instance.deleteFoodItem(item.id!);
+      _selectedQuantities.remove(item.id);
+      await _loadFoodItems();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Deleted "${item.name}".'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+    } catch (e) {
+      if (!mounted) return;
+      _showAlert(
+        'Cannot delete "${item.name}" while referenced by a saved order plan.',
+      );
+    }
+  }
+
   Future<void> _saveOrderPlan() async {
     final double? target = _parsedTargetCost;
     if (target == null) {
@@ -161,6 +362,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
       return;
     }
 
+    final bool isUpdating = _editingPlanId != null;
     final String formattedDate = formatIsoDate(_selectedDate);
     setState(() {
       _isSaving = true;
@@ -168,6 +370,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
 
     try {
       await DatabaseService.instance.saveOrderPlan(
+        planId: _editingPlanId,
         planDate: formattedDate,
         targetCost: target,
         quantitiesByItemId: activeQuantities,
@@ -176,6 +379,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
       if (!mounted) return;
       setState(() {
         _isSaving = false;
+        _editingPlanId = null;
         _selectedQuantities.clear();
         _budgetWarning = null;
       });
@@ -183,7 +387,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
         ..hideCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
-            content: Text('Saved order plan for $formattedDate.'),
+            content: Text(
+              '${isUpdating ? 'Updated' : 'Saved'} order plan for '
+              '$formattedDate.',
+            ),
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -207,10 +414,32 @@ class _PlannerScreenState extends State<PlannerScreen> {
       );
   }
 
-  void _openOrderHistory() {
-    Navigator.of(
-      context,
-    ).push(MaterialPageRoute<void>(builder: (_) => const OrderHistoryScreen()));
+  /// Opens `OrderHistoryScreen` and loads a plan if the user taps Edit.
+  Future<void> _openOrderHistory() async {
+    final OrderPlan? planToEdit = await Navigator.of(context).push<OrderPlan>(
+      MaterialPageRoute<OrderPlan>(builder: (_) => const OrderHistoryScreen()),
+    );
+    if (planToEdit == null || !mounted) return;
+
+    final DateTime? parsedDate = DateTime.tryParse(planToEdit.planDate);
+    final Map<int, int> loadedQuantities = <int, int>{};
+    for (final OrderPlanItemLine line in planToEdit.items) {
+      if (line.quantity > 0) {
+        loadedQuantities[line.foodItemId] = line.quantity;
+      }
+    }
+
+    setState(() {
+      _editingPlanId = planToEdit.id;
+      if (parsedDate != null) {
+        _selectedDate = parsedDate;
+      }
+      _targetCostController.text = planToEdit.targetCost.toStringAsFixed(2);
+      _selectedQuantities
+        ..clear()
+        ..addAll(loadedQuantities);
+      _budgetWarning = null;
+    });
   }
 
   @override
@@ -304,7 +533,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                                 vertical: 14,
                               ),
                               shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(2),
+                                borderRadius: BorderRadius.circular(10),
                               ),
                             ),
                             onPressed: _pickPlanDate,
@@ -337,8 +566,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
                         },
                       ),
                       const SizedBox(height: 12),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        spacing: 16,
+                        runSpacing: 6,
                         children: [
                           Text(
                             'Selected Total: \$${total.toStringAsFixed(2)}',
@@ -367,9 +598,28 @@ class _PlannerScreenState extends State<PlannerScreen> {
                         ),
                         onPressed: _isSaving ? null : _saveOrderPlan,
                         child: Text(
-                          _isSaving ? 'Saving...' : 'Save Order Plan',
+                          _isSaving
+                              ? 'Saving...'
+                              : _editingPlanId != null
+                              ? 'Update Order Plan'
+                              : 'Save Order Plan',
                         ),
                       ),
+                      if (_editingPlanId != null) ...[
+                        const SizedBox(height: 4),
+                        TextButton(
+                          onPressed: _isSaving
+                              ? null
+                              : () {
+                                  setState(() {
+                                    _editingPlanId = null;
+                                    _selectedQuantities.clear();
+                                    _budgetWarning = null;
+                                  });
+                                },
+                          child: const Text('Cancel editing saved plan'),
+                        ),
+                      ],
                       if (_budgetWarning != null) ...[
                         const SizedBox(height: 10),
                         Container(
@@ -377,7 +627,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                           decoration: BoxDecoration(
                             color: const Color(0xFF3B1D1A),
                             border: Border.all(color: const Color(0xFFFFB4AB)),
-                            borderRadius: BorderRadius.circular(2),
+                            borderRadius: BorderRadius.circular(10),
                           ),
                           child: Text(
                             _budgetWarning!,
@@ -394,44 +644,194 @@ class _PlannerScreenState extends State<PlannerScreen> {
                 Expanded(
                   child: ListView.separated(
                     padding: const EdgeInsets.all(16),
-                    itemCount: _foodItems.length,
+                    itemCount: _foodItems.length + 1,
                     separatorBuilder: (_, _) => const SizedBox(height: 8),
                     itemBuilder: (context, index) {
-                      final FoodItem item = _foodItems[index];
+                      if (index == 0) {
+                        return Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Menu',
+                                    style: textTheme.titleLarge?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${_foodItems.length} items available',
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: EarlsTheme.bodyGrey,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            FilledButton.tonalIcon(
+                              onPressed: () => _openFoodItemDialog(),
+                              icon: const Icon(Icons.add, size: 18),
+                              label: const Text('Add item'),
+                            ),
+                          ],
+                        );
+                      }
+
+                      final FoodItem item = _foodItems[index - 1];
                       final int qty = item.id != null
                           ? (_selectedQuantities[item.id!] ?? 0)
                           : 0;
-
-                      return Card(
-                        child: ListTile(
-                          title: Text(item.name),
-                          subtitle: Text(
-                            '${item.category} • \$${item.price.toStringAsFixed(2)}',
+                      final Widget itemDetails = Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 19,
+                            backgroundColor: const Color(0xFFE7F0EA),
+                            child: Icon(
+                              Icons.restaurant_outlined,
+                              size: 19,
+                              color: EarlsTheme.earlsGreen,
+                            ),
                           ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                icon: const Icon(Icons.remove_circle_outline),
-                                onPressed: qty > 0
-                                    ? () => _decrementItem(item)
-                                    : null,
-                              ),
-                              SizedBox(
-                                width: 24,
-                                child: Text(
-                                  '$qty',
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: textTheme.titleSmall?.copyWith(
                                     fontWeight: FontWeight.w600,
+                                    color: EarlsTheme.inkBlack,
                                   ),
                                 ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  '${item.category}  •  '
+                                  '\$${item.price.toStringAsFixed(2)}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: EarlsTheme.bodyGrey,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                      final Widget quantityControls = Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'Remove one',
+                            constraints: const BoxConstraints.tightFor(
+                              width: 36,
+                              height: 36,
+                            ),
+                            padding: EdgeInsets.zero,
+                            icon: const Icon(
+                              Icons.remove_circle_outline,
+                              size: 20,
+                            ),
+                            onPressed: qty > 0
+                                ? () => _decrementItem(item)
+                                : null,
+                          ),
+                          SizedBox(
+                            width: 28,
+                            child: Text(
+                              '$qty',
+                              textAlign: TextAlign.center,
+                              style: textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: EarlsTheme.earlsGreen,
                               ),
-                              IconButton(
-                                icon: const Icon(Icons.add_circle_outline),
-                                onPressed: () => _incrementItem(item),
-                              ),
-                            ],
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Add one',
+                            constraints: const BoxConstraints.tightFor(
+                              width: 36,
+                              height: 36,
+                            ),
+                            padding: EdgeInsets.zero,
+                            icon: const Icon(
+                              Icons.add_circle_outline,
+                              size: 20,
+                            ),
+                            onPressed: () => _incrementItem(item),
+                          ),
+                        ],
+                      );
+                      final Widget itemMenu = PopupMenuButton<String>(
+                        tooltip: 'Menu item options',
+                        onSelected: (String action) {
+                          if (action == 'edit') {
+                            _openFoodItemDialog(existing: item);
+                          } else if (action == 'delete') {
+                            _deleteFoodItem(item);
+                          }
+                        },
+                        itemBuilder: (context) => const [
+                          PopupMenuItem(
+                            value: 'edit',
+                            child: Row(
+                              children: [
+                                Icon(Icons.edit_outlined, size: 18),
+                                SizedBox(width: 10),
+                                Text('Edit item'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'delete',
+                            child: Row(
+                              children: [
+                                Icon(Icons.delete_outline, size: 18),
+                                SizedBox(width: 10),
+                                Text('Delete item'),
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+
+                      return Card(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              if (constraints.maxWidth < 390) {
+                                return Column(
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(child: itemDetails),
+                                        itemMenu,
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Align(
+                                      alignment: Alignment.centerRight,
+                                      child: quantityControls,
+                                    ),
+                                  ],
+                                );
+                              }
+                              return Row(
+                                children: [
+                                  Expanded(child: itemDetails),
+                                  quantityControls,
+                                  itemMenu,
+                                ],
+                              );
+                            },
                           ),
                         ),
                       );

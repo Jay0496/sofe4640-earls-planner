@@ -4,19 +4,21 @@ import 'package:material_ui/material_ui.dart';
 class EarlsTheme {
   EarlsTheme._();
 
-  static const Color inkBlack = Color(0xFF1A1A1A);
-  static const Color bodyGrey = Color(0xFF4A4A48);
+  static const Color earlsGreen = Color(0xFF00543F);
+  static const Color deepGreen = Color(0xFF003F32);
+  static const Color inkBlack = Color(0xFF1F2B25);
+  static const Color bodyGrey = Color(0xFF59645D);
   static const Color pureWhite = Color(0xFFFFFFFF);
-  static const Color stoneSection = Color(0xFFECEBE7);
-  static const Color charcoalHeader = Color(0xFF232220);
-  static const Color hairline = Color(0xFFDCDAD5);
-  static const Color warmAccent = Color(0xFF2B2B29);
+  static const Color stoneSection = Color(0xFFF3F4EF);
+  static const Color charcoalHeader = deepGreen;
+  static const Color hairline = Color(0xFFDCE3DD);
+  static const Color warmAccent = earlsGreen;
 
   static ThemeData buildThemeData() {
     final ColorScheme colorScheme = ColorScheme.fromSeed(
-      seedColor: inkBlack,
+      seedColor: earlsGreen,
       brightness: Brightness.light,
-      primary: inkBlack,
+      primary: earlsGreen,
       onPrimary: pureWhite,
       secondary: warmAccent,
       onSecondary: pureWhite,
@@ -44,11 +46,7 @@ class EarlsTheme {
         letterSpacing: 1.8,
         color: inkBlack,
       ),
-      bodyMedium: TextStyle(
-        fontSize: 14,
-        height: 1.45,
-        color: bodyGrey,
-      ),
+      bodyMedium: TextStyle(fontSize: 14, height: 1.45, color: bodyGrey),
       labelLarge: TextStyle(
         fontSize: 13,
         fontWeight: FontWeight.w500,
@@ -67,43 +65,45 @@ class EarlsTheme {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         centerTitle: false,
-        shape: Border(
-          bottom: BorderSide(color: hairline, width: 1),
-        ),
+        shape: Border(bottom: BorderSide(color: hairline, width: 1)),
       ),
       cardTheme: CardThemeData(
         color: pureWhite,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(2),
+          borderRadius: BorderRadius.circular(10),
           side: const BorderSide(color: hairline, width: 1),
         ),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          backgroundColor: inkBlack,
+          backgroundColor: earlsGreen,
           foregroundColor: pureWhite,
           elevation: 0,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(2),
+            borderRadius: BorderRadius.circular(10),
           ),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: pureWhite,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 15,
+        ),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(2),
+          borderRadius: BorderRadius.circular(10),
           borderSide: const BorderSide(color: hairline),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(2),
+          borderRadius: BorderRadius.circular(10),
           borderSide: const BorderSide(color: hairline),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(2),
-          borderSide: const BorderSide(color: inkBlack, width: 1.2),
+          borderRadius: BorderRadius.circular(10),
+          borderSide: const BorderSide(color: earlsGreen, width: 1.5),
         ),
       ),
     );

@@ -1,7 +1,9 @@
 import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
+
 import '../models/food_item.dart';
 import '../models/order_plan.dart';
 
@@ -78,15 +80,11 @@ class DatabaseService {
 
     for (final dynamic entry in decodedList) {
       final Map<String, dynamic> itemMap = entry as Map<String, dynamic>;
-      batch.insert(
-        'food_items',
-        {
-          'name': itemMap['name'] as String,
-          'category': itemMap['category'] as String,
-          'price': (itemMap['price'] as num).toDouble(),
-        },
-        conflictAlgorithm: ConflictAlgorithm.ignore,
-      );
+      batch.insert('food_items', {
+        'name': itemMap['name'] as String,
+        'category': itemMap['category'] as String,
+        'price': (itemMap['price'] as num).toDouble(),
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
     }
 
     await batch.commit(noResult: true);
@@ -105,9 +103,10 @@ class DatabaseService {
     return items;
   }
 
-  /// Saves an order plan for [planDate] with [targetCost] and selected items.
-  /// Replaces any existing plan for the same [planDate] inside a transaction.
+  /// Creates or updates an order plan and its selected items transactionally.
+  /// If [planId] is omitted, an existing plan for [planDate] is updated.
   Future<void> saveOrderPlan({
+    int? planId,
     required String planDate,
     required double targetCost,
     required Map<int, int> quantitiesByItemId,
@@ -122,22 +121,47 @@ class DatabaseService {
     }
 
     await db.transaction((txn) async {
-      await txn.delete(
-        'order_plans',
-        where: 'plan_date = ?',
-        whereArgs: [planDate],
-      );
+      int? idToSave = planId;
+      if (idToSave == null) {
+        final existing = await txn.query(
+          'order_plans',
+          columns: ['id'],
+          where: 'plan_date = ?',
+          whereArgs: [planDate],
+          limit: 1,
+        );
+        if (existing.isNotEmpty) {
+          idToSave = existing.first['id'] as int;
+        }
+      }
 
-      final int planId = await txn.insert('order_plans', {
-        'plan_date': planDate,
-        'target_cost': targetCost,
-      });
+      if (idToSave == null) {
+        idToSave = await txn.insert('order_plans', {
+          'plan_date': planDate,
+          'target_cost': targetCost,
+        });
+      } else {
+        final int updated = await txn.update(
+          'order_plans',
+          {'plan_date': planDate, 'target_cost': targetCost},
+          where: 'id = ?',
+          whereArgs: [idToSave],
+        );
+        if (updated == 0) {
+          throw StateError('Order plan $idToSave no longer exists.');
+        }
+        await txn.delete(
+          'order_plan_items',
+          where: 'plan_id = ?',
+          whereArgs: [idToSave],
+        );
+      }
 
       final batch = txn.batch();
       quantitiesByItemId.forEach((int foodItemId, int qty) {
         if (qty > 0 && priceById.containsKey(foodItemId)) {
           batch.insert('order_plan_items', {
-            'plan_id': planId,
+            'plan_id': idToSave,
             'food_item_id': foodItemId,
             'quantity': qty,
             'unit_price': priceById[foodItemId]!,
@@ -174,10 +198,7 @@ class DatabaseService {
   /// Fetches all saved order plans ordered by date descending.
   Future<List<OrderPlan>> getAllOrderPlansOrderedDesc() async {
     final db = await database;
-    final planRows = await db.query(
-      'order_plans',
-      orderBy: 'plan_date DESC',
-    );
+    final planRows = await db.query('order_plans', orderBy: 'plan_date DESC');
 
     final plans = <OrderPlan>[];
     for (final planRow in planRows) {
@@ -197,9 +218,9 @@ class DatabaseService {
 
   /// Loads line items for [planId] joined with menu item names.
   Future<List<OrderPlanItemLine>> _getItemsForPlan(
-      Database db,
-      int planId,
-      ) async {
+    Database db,
+    int planId,
+  ) async {
     final rows = await db.rawQuery(
       '''
       SELECT
@@ -220,14 +241,55 @@ class DatabaseService {
     return rows
         .map(
           (row) => OrderPlanItemLine(
-        id: row['id'] as int?,
-        planId: row['plan_id'] as int?,
-        foodItemId: row['food_item_id'] as int,
-        itemName: row['item_name'] as String,
-        quantity: row['quantity'] as int,
-        unitPrice: (row['unit_price'] as num).toDouble(),
-      ),
-    )
+            id: row['id'] as int?,
+            planId: row['plan_id'] as int?,
+            foodItemId: row['food_item_id'] as int,
+            itemName: row['item_name'] as String,
+            quantity: row['quantity'] as int,
+            unitPrice: (row['unit_price'] as num).toDouble(),
+          ),
+        )
         .toList();
+  }
+
+  /// Inserts a new [FoodItem] and returns its generated row ID.
+  Future<int> insertFoodItem(FoodItem item) async {
+    final db = await database;
+    return db.insert('food_items', {
+      'name': item.name.trim(),
+      'category': item.category.trim(),
+      'price': item.price,
+    }, conflictAlgorithm: ConflictAlgorithm.abort);
+  }
+
+  /// Updates an existing [FoodItem] row by its [FoodItem.id].
+  Future<int> updateFoodItem(FoodItem item) async {
+    if (item.id == null) {
+      throw ArgumentError('Cannot update a FoodItem without an id.');
+    }
+    final db = await database;
+    return db.update(
+      'food_items',
+      {
+        'name': item.name.trim(),
+        'category': item.category.trim(),
+        'price': item.price,
+      },
+      where: 'id = ?',
+      whereArgs: [item.id],
+      conflictAlgorithm: ConflictAlgorithm.abort,
+    );
+  }
+
+  /// Deletes a menu item by [id]. Throws if referenced by an order plan.
+  Future<int> deleteFoodItem(int id) async {
+    final db = await database;
+    return db.delete('food_items', where: 'id = ?', whereArgs: [id]);
+  }
+
+  /// Deletes a saved order plan by [planId], cascading to its line items.
+  Future<int> deleteOrderPlan(int planId) async {
+    final db = await database;
+    return db.delete('order_plans', where: 'id = ?', whereArgs: [planId]);
   }
 }
