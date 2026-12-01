@@ -6,6 +6,14 @@ void main() {
   runApp(const EarlsOrderApp());
 }
 
+/// Formats a [DateTime] into an ISO calendar string (`YYYY-MM-DD`).
+String _formatDate(DateTime date) {
+  final String year = date.year.toString().padLeft(4, '0');
+  final String month = date.month.toString().padLeft(2, '0');
+  final String day = date.day.toString().padLeft(2, '0');
+  return '$year-$month-$day';
+}
+
 /// Root widget configuring the Earls app title and theme.
 class EarlsOrderApp extends StatelessWidget {
   const EarlsOrderApp({super.key});
@@ -121,7 +129,8 @@ class EarlsOrderApp extends StatelessWidget {
   }
 }
 
-/// Preview screen matching the Earls theme and displaying seeded SQLite items.
+/// Order planner screen allowing target cost entry, date selection,
+/// and budget-capped food item selection from SQLite.
 class EarlsHomePreview extends StatefulWidget {
   const EarlsHomePreview({super.key});
 
@@ -130,32 +139,152 @@ class EarlsHomePreview extends StatefulWidget {
 }
 
 class _EarlsHomePreviewState extends State<EarlsHomePreview> {
-  late final Future<List<FoodItem>> _itemsFuture;
+  final TextEditingController _targetCostController =
+  TextEditingController(text: '45.00');
+
+  DateTime _selectedDate = DateTime.now();
+  List<FoodItem> _foodItems = const <FoodItem>[];
+  final Map<int, int> _selectedQuantities = <int, int>{};
+  bool _isLoading = true;
+  String? _loadError;
+  String? _budgetWarning;
 
   @override
   void initState() {
     super.initState();
-    _itemsFuture = _loadAndVerifySeededItems();
+    _loadFoodItems();
   }
 
-  /// Loads seeded food items from SQLite and prints count for quick verification.
-  Future<List<FoodItem>> _loadAndVerifySeededItems() async {
-    final items = await DatabaseService.instance.getAllFoodItems();
-    debugPrint('Seeded food items count: ${items.length}');
-    return items;
+  @override
+  void dispose() {
+    _targetCostController.dispose();
+    super.dispose();
+  }
+
+  /// Loads seeded menu items from the SQLite database.
+  Future<void> _loadFoodItems() async {
+    try {
+      final items = await DatabaseService.instance.getAllFoodItems();
+      if (!mounted) return;
+      setState(() {
+        _foodItems = items;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadError = e.toString();
+        _isLoading = false;
+      });
+    }
+  }
+
+  /// Parses the daily target cost from the input field, or null if invalid.
+  double? get _parsedTargetCost {
+    final double? value = double.tryParse(_targetCostController.text.trim());
+    if (value == null || value.isNaN || value.isInfinite || value <= 0) {
+      return null;
+    }
+    return value;
+  }
+
+  /// Calculates the total cost of all currently selected food items.
+  double get _selectedTotal {
+    double total = 0;
+    for (final FoodItem item in _foodItems) {
+      final int? itemId = item.id;
+      if (itemId == null) continue;
+      final int qty = _selectedQuantities[itemId] ?? 0;
+      total += item.price * qty;
+    }
+    return total;
+  }
+
+  /// Opens Flutter's date picker and updates [_selectedDate].
+  Future<void> _pickDate() async {
+    final DateTime? picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2035),
+    );
+    if (picked != null) {
+      setState(() {
+        _selectedDate = picked;
+      });
+    }
+  }
+
+  /// Adds one unit of [item] if doing so does not exceed the target cost.
+  void _incrementItem(FoodItem item) {
+    final int? itemId = item.id;
+    if (itemId == null) return;
+
+    final double? target = _parsedTargetCost;
+    if (target == null) {
+      _showBudgetAlert('Enter a valid positive target cost per day first.');
+      return;
+    }
+
+    final double projectedTotal = _selectedTotal + item.price;
+    if (projectedTotal > target + 0.0001) {
+      final String message =
+          'Cannot add ${item.name} (\$${item.price.toStringAsFixed(2)}): '
+          'total (\$${projectedTotal.toStringAsFixed(2)}) would exceed '
+          'target cost (\$${target.toStringAsFixed(2)}).';
+      _showBudgetAlert(message);
+      return;
+    }
+
+    setState(() {
+      _selectedQuantities[itemId] = (_selectedQuantities[itemId] ?? 0) + 1;
+      _budgetWarning = null;
+    });
+  }
+
+  /// Decrements or removes one unit of [item] from the current selection.
+  void _decrementItem(FoodItem item) {
+    final int? itemId = item.id;
+    if (itemId == null) return;
+
+    final int currentQty = _selectedQuantities[itemId] ?? 0;
+    if (currentQty <= 0) return;
+
+    setState(() {
+      if (currentQty == 1) {
+        _selectedQuantities.remove(itemId);
+      } else {
+        _selectedQuantities[itemId] = currentQty - 1;
+      }
+      _budgetWarning = null;
+    });
+  }
+
+  /// Displays a clear inline warning and SnackBar when budget rules block a change.
+  void _showBudgetAlert(String message) {
+    setState(() {
+      _budgetWarning = message;
+    });
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   @override
   Widget build(BuildContext context) {
     final TextTheme textTheme = Theme.of(context).textTheme;
+    final double? target = _parsedTargetCost;
+    final double total = _selectedTotal;
+    final double? remaining = target != null ? (target - total) : null;
 
     return Scaffold(
       appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.menu),
-          onPressed: () {},
-        ),
-        titleSpacing: 0,
+        titleSpacing: 16,
         title: const Text(
           'Earls',
           style: TextStyle(
@@ -166,96 +295,173 @@ class _EarlsHomePreviewState extends State<EarlsHomePreview> {
           ),
         ),
         actions: [
-          TextButton(
-            onPressed: () {},
-            child: const Text(
-              'Order Planner',
-              style: TextStyle(
-                color: Color(0xFF1A1A1A),
-                fontSize: 13,
-                fontWeight: FontWeight.w400,
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: Center(
+              child: Text(
+                'DAILY PLANNER',
+                style: textTheme.labelLarge?.copyWith(letterSpacing: 1.2),
               ),
             ),
           ),
-          const SizedBox(width: 8),
         ],
       ),
-      body: Column(
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _loadError != null
+          ? Center(child: Text('Error: $_loadError'))
+          : Column(
         children: [
           Container(
             width: double.infinity,
             color: const Color(0xFF232220),
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+            padding: const EdgeInsets.all(16),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  'Globally Inspired.\nLocally Adored.',
-                  textAlign: TextAlign.center,
-                  style: textTheme.headlineMedium?.copyWith(
-                    color: Colors.white,
-                  ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Target Cost / Day (\$)',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          TextField(
+                            controller: _targetCostController,
+                            keyboardType:
+                            const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            style: const TextStyle(color: Colors.black),
+                            decoration: const InputDecoration(
+                              hintText: '0.00',
+                              prefixText: '\$ ',
+                            ),
+                            onChanged: (_) {
+                              setState(() {
+                                _budgetWarning = null;
+                              });
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Colors.white54),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 16,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                      onPressed: _pickDate,
+                      icon: const Icon(Icons.calendar_today, size: 16),
+                      label: Text(_formatDate(_selectedDate)),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 10),
-                Text(
-                  'SQLite Seeding Verification',
-                  style: textTheme.bodyMedium?.copyWith(
-                    color: Colors.white.withValues(alpha: 0.85),
-                  ),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Selected Total: \$${total.toStringAsFixed(2)}',
+                      style: textTheme.labelLarge?.copyWith(
+                        color: Colors.white,
+                      ),
+                    ),
+                    Text(
+                      remaining != null
+                          ? 'Remaining: \$${remaining.toStringAsFixed(2)}'
+                          : 'Invalid target cost',
+                      style: textTheme.labelLarge?.copyWith(
+                        color: remaining != null && remaining >= 0
+                            ? const Color(0xFFDCDAD5)
+                            : const Color(0xFFFFB4AB),
+                      ),
+                    ),
+                  ],
                 ),
+                if (_budgetWarning != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF3B1D1A),
+                      border: Border.all(
+                        color: const Color(0xFFFFB4AB),
+                      ),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                    child: Text(
+                      _budgetWarning!,
+                      style: const TextStyle(
+                        color: Color(0xFFFFDAD6),
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
           Expanded(
-            child: FutureBuilder<List<FoodItem>>(
-              future: _itemsFuture,
-              builder: (context, snapshot) {
-                if (snapshot.connectionState == ConnectionState.waiting) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                if (snapshot.hasError) {
-                  return Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Text('Error loading items: ${snapshot.error}'),
-                    ),
-                  );
-                }
+            child: ListView.separated(
+              padding: const EdgeInsets.all(16),
+              itemCount: _foodItems.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 8),
+              itemBuilder: (context, index) {
+                final FoodItem item = _foodItems[index];
+                final int qty = item.id != null
+                    ? (_selectedQuantities[item.id!] ?? 0)
+                    : 0;
 
-                final items = snapshot.data ?? const <FoodItem>[];
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                      child: Text(
-                        'SEEDED MENU ITEMS (${items.length})',
-                        style: textTheme.titleMedium,
-                      ),
+                return Card(
+                  child: ListTile(
+                    title: Text(item.name),
+                    subtitle: Text(
+                      '${item.category} • \$${item.price.toStringAsFixed(2)}',
                     ),
-                    Expanded(
-                      child: ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                        itemCount: items.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 8),
-                        itemBuilder: (context, index) {
-                          final item = items[index];
-                          return Card(
-                            child: ListTile(
-                              title: Text(item.name),
-                              subtitle: Text(item.category),
-                              trailing: Text(
-                                '\$${item.price.toStringAsFixed(2)}',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                  color: Color(0xFF1A1A1A),
-                                ),
-                              ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.remove_circle_outline),
+                          onPressed: qty > 0
+                              ? () => _decrementItem(item)
+                              : null,
+                        ),
+                        SizedBox(
+                          width: 24,
+                          child: Text(
+                            '$qty',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
                             ),
-                          );
-                        },
-                      ),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.add_circle_outline),
+                          onPressed: () => _incrementItem(item),
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 );
               },
             ),
