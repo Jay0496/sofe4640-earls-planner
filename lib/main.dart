@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'models/food_item.dart';
+import 'models/order_plan.dart';
 import 'services/database_service.dart';
 
 void main() {
@@ -129,8 +130,8 @@ class EarlsOrderApp extends StatelessWidget {
   }
 }
 
-/// Order planner screen allowing target cost entry, date selection,
-/// and budget-capped food item selection from SQLite.
+/// Order planner screen supporting budget-capped item selection, saving plans,
+/// querying plans by date, and viewing saved plans ordered by date descending.
 class EarlsHomePreview extends StatefulWidget {
   const EarlsHomePreview({super.key});
 
@@ -143,16 +144,24 @@ class _EarlsHomePreviewState extends State<EarlsHomePreview> {
   TextEditingController(text: '45.00');
 
   DateTime _selectedDate = DateTime.now();
+  DateTime _queryDate = DateTime.now();
+
   List<FoodItem> _foodItems = const <FoodItem>[];
   final Map<int, int> _selectedQuantities = <int, int>{};
+
+  List<OrderPlan> _savedPlans = const <OrderPlan>[];
+  OrderPlan? _queriedPlan;
+  bool _hasQueried = false;
+
   bool _isLoading = true;
+  bool _isSaving = false;
   String? _loadError;
   String? _budgetWarning;
 
   @override
   void initState() {
     super.initState();
-    _loadFoodItems();
+    _loadInitialData();
   }
 
   @override
@@ -161,13 +170,15 @@ class _EarlsHomePreviewState extends State<EarlsHomePreview> {
     super.dispose();
   }
 
-  /// Loads seeded menu items from the SQLite database.
-  Future<void> _loadFoodItems() async {
+  /// Loads seeded menu items and existing saved order plans from SQLite.
+  Future<void> _loadInitialData() async {
     try {
       final items = await DatabaseService.instance.getAllFoodItems();
+      final plans = await DatabaseService.instance.getAllOrderPlansOrderedDesc();
       if (!mounted) return;
       setState(() {
         _foodItems = items;
+        _savedPlans = plans;
         _isLoading = false;
       });
     } catch (e) {
@@ -177,6 +188,24 @@ class _EarlsHomePreviewState extends State<EarlsHomePreview> {
         _isLoading = false;
       });
     }
+  }
+
+  /// Refreshes the descending list of order plans and active query result.
+  Future<void> _refreshPlansData() async {
+    final plans = await DatabaseService.instance.getAllOrderPlansOrderedDesc();
+    OrderPlan? updatedQuery;
+    if (_hasQueried) {
+      updatedQuery = await DatabaseService.instance.getOrderPlanByDate(
+        _formatDate(_queryDate),
+      );
+    }
+    if (!mounted) return;
+    setState(() {
+      _savedPlans = plans;
+      if (_hasQueried) {
+        _queriedPlan = updatedQuery;
+      }
+    });
   }
 
   /// Parses the daily target cost from the input field, or null if invalid.
@@ -200,8 +229,8 @@ class _EarlsHomePreviewState extends State<EarlsHomePreview> {
     return total;
   }
 
-  /// Opens Flutter's date picker and updates [_selectedDate].
-  Future<void> _pickDate() async {
+  /// Opens Flutter's date picker for the order plan date.
+  Future<void> _pickPlanDate() async {
     final DateTime? picked = await showDatePicker(
       context: context,
       initialDate: _selectedDate,
@@ -213,6 +242,35 @@ class _EarlsHomePreviewState extends State<EarlsHomePreview> {
         _selectedDate = picked;
       });
     }
+  }
+
+  /// Opens Flutter's date picker for querying a saved order plan by date.
+  Future<void> _pickQueryDate() async {
+    final DateTime? picked = await showDatePicker(
+      context: context,
+      initialDate: _queryDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2035),
+    );
+    if (picked != null) {
+      setState(() {
+        _queryDate = picked;
+      });
+      await _queryOrderPlanForDate(picked);
+    }
+  }
+
+  /// Queries SQLite for an order plan matching [date].
+  Future<void> _queryOrderPlanForDate(DateTime date) async {
+    final String formatted = _formatDate(date);
+    final OrderPlan? found =
+    await DatabaseService.instance.getOrderPlanByDate(formatted);
+    if (!mounted) return;
+    setState(() {
+      _queryDate = date;
+      _queriedPlan = found;
+      _hasQueried = true;
+    });
   }
 
   /// Adds one unit of [item] if doing so does not exceed the target cost.
@@ -260,7 +318,70 @@ class _EarlsHomePreviewState extends State<EarlsHomePreview> {
     });
   }
 
-  /// Displays a clear inline warning and SnackBar when budget rules block a change.
+  /// Validates and saves the current order plan into SQLite.
+  Future<void> _saveCurrentOrderPlan() async {
+    final double? target = _parsedTargetCost;
+    if (target == null) {
+      _showBudgetAlert('Please enter a valid target cost greater than \$0.00.');
+      return;
+    }
+
+    final Map<int, int> activeQuantities = <int, int>{};
+    _selectedQuantities.forEach((int id, int qty) {
+      if (qty > 0) activeQuantities[id] = qty;
+    });
+
+    if (activeQuantities.isEmpty) {
+      _showBudgetAlert('Select at least one food item before saving an order plan.');
+      return;
+    }
+
+    final double total = _selectedTotal;
+    if (total > target + 0.0001) {
+      _showBudgetAlert(
+        'Selected total (\$${total.toStringAsFixed(2)}) exceeds target cost '
+            '(\$${target.toStringAsFixed(2)}).',
+      );
+      return;
+    }
+
+    final String formattedDate = _formatDate(_selectedDate);
+    setState(() {
+      _isSaving = true;
+    });
+
+    try {
+      await DatabaseService.instance.saveOrderPlan(
+        planDate: formattedDate,
+        targetCost: target,
+        quantitiesByItemId: activeQuantities,
+        catalog: _foodItems,
+      );
+      await _refreshPlansData();
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _selectedQuantities.clear();
+        _budgetWarning = null;
+      });
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Saved order plan for $formattedDate.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+      });
+      _showBudgetAlert('Failed to save order plan: $e');
+    }
+  }
+
+  /// Displays a clear inline warning and SnackBar when validation/budget blocks an action.
   void _showBudgetAlert(String message) {
     setState(() {
       _budgetWarning = message;
@@ -273,6 +394,133 @@ class _EarlsHomePreviewState extends State<EarlsHomePreview> {
           behavior: SnackBarBehavior.floating,
         ),
       );
+  }
+
+  /// Builds the date query card showing either a matching plan or a not-found state.
+  Widget _buildDateQuerySection(TextTheme textTheme) {
+    final String queryFormatted = _formatDate(_queryDate);
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('QUERY BY DATE', style: textTheme.titleMedium),
+                OutlinedButton.icon(
+                  onPressed: _pickQueryDate,
+                  icon: const Icon(Icons.search, size: 16),
+                  label: Text(queryFormatted),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            ElevatedButton(
+              onPressed: () => _queryOrderPlanForDate(_queryDate),
+              child: Text('Find Order Plan for $queryFormatted'),
+            ),
+            if (_hasQueried) ...[
+              const SizedBox(height: 12),
+              const Divider(height: 1),
+              const SizedBox(height: 12),
+              if (_queriedPlan == null)
+                Text(
+                  'No order plan found for $queryFormatted.',
+                  style: textTheme.bodyMedium,
+                )
+              else
+                _buildOrderPlanSummary(_queriedPlan!, textTheme),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Renders a single [OrderPlan] with its date, budget, total, and line items.
+  Widget _buildOrderPlanSummary(OrderPlan plan, TextTheme textTheme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              plan.planDate,
+              style: const TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 15,
+                color: Color(0xFF1A1A1A),
+              ),
+            ),
+            Text(
+              'Total: \$${plan.totalCost.toStringAsFixed(2)} / Target: \$${plan.targetCost.toStringAsFixed(2)}',
+              style: textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: const Color(0xFF1A1A1A),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        ...plan.items.map(
+              (OrderPlanItemLine line) => Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  '${line.quantity}x ${line.itemName}',
+                  style: textTheme.bodyMedium,
+                ),
+                Text(
+                  '\$${line.lineTotal.toStringAsFixed(2)}',
+                  style: textTheme.bodyMedium,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Builds the list of all saved order plans ordered by date descending.
+  Widget _buildSavedPlansSection(TextTheme textTheme) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'SAVED ORDER PLANS (NEWEST FIRST)',
+              style: textTheme.titleMedium,
+            ),
+            const SizedBox(height: 10),
+            if (_savedPlans.isEmpty)
+              Text(
+                'No order plans saved yet.',
+                style: textTheme.bodyMedium,
+              )
+            else
+              ...List<Widget>.generate(_savedPlans.length, (int i) {
+                final OrderPlan plan = _savedPlans[i];
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (i > 0) const Divider(height: 18),
+                    _buildOrderPlanSummary(plan, textTheme),
+                  ],
+                );
+              }),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -368,7 +616,7 @@ class _EarlsHomePreviewState extends State<EarlsHomePreview> {
                           borderRadius: BorderRadius.circular(2),
                         ),
                       ),
-                      onPressed: _pickDate,
+                      onPressed: _pickPlanDate,
                       icon: const Icon(Icons.calendar_today, size: 16),
                       label: Text(_formatDate(_selectedDate)),
                     ),
@@ -396,6 +644,18 @@ class _EarlsHomePreviewState extends State<EarlsHomePreview> {
                     ),
                   ],
                 ),
+                const SizedBox(height: 12),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: const Color(0xFF1A1A1A),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  onPressed: _isSaving ? null : _saveCurrentOrderPlan,
+                  child: Text(
+                    _isSaving ? 'Saving...' : 'Save Order Plan',
+                  ),
+                ),
                 if (_budgetWarning != null) ...[
                   const SizedBox(height: 10),
                   Container(
@@ -422,47 +682,60 @@ class _EarlsHomePreviewState extends State<EarlsHomePreview> {
           Expanded(
             child: ListView.separated(
               padding: const EdgeInsets.all(16),
-              itemCount: _foodItems.length,
+              itemCount: _foodItems.length + 2,
               separatorBuilder: (_, __) => const SizedBox(height: 8),
               itemBuilder: (context, index) {
-                final FoodItem item = _foodItems[index];
-                final int qty = item.id != null
-                    ? (_selectedQuantities[item.id!] ?? 0)
-                    : 0;
+                if (index < _foodItems.length) {
+                  final FoodItem item = _foodItems[index];
+                  final int qty = item.id != null
+                      ? (_selectedQuantities[item.id!] ?? 0)
+                      : 0;
 
-                return Card(
-                  child: ListTile(
-                    title: Text(item.name),
-                    subtitle: Text(
-                      '${item.category} • \$${item.price.toStringAsFixed(2)}',
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.remove_circle_outline),
-                          onPressed: qty > 0
-                              ? () => _decrementItem(item)
-                              : null,
-                        ),
-                        SizedBox(
-                          width: 24,
-                          child: Text(
-                            '$qty',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w600,
+                  return Card(
+                    child: ListTile(
+                      title: Text(item.name),
+                      subtitle: Text(
+                        '${item.category} • \$${item.price.toStringAsFixed(2)}',
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: const Icon(
+                              Icons.remove_circle_outline,
+                            ),
+                            onPressed: qty > 0
+                                ? () => _decrementItem(item)
+                                : null,
+                          ),
+                          SizedBox(
+                            width: 24,
+                            child: Text(
+                              '$qty',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.add_circle_outline),
-                          onPressed: () => _incrementItem(item),
-                        ),
-                      ],
+                          IconButton(
+                            icon: const Icon(Icons.add_circle_outline),
+                            onPressed: () => _incrementItem(item),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                );
+                  );
+                }
+
+                if (index == _foodItems.length) {
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: _buildDateQuerySection(textTheme),
+                  );
+                }
+
+                return _buildSavedPlansSection(textTheme);
               },
             ),
           ),

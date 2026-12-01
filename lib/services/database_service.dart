@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import '../models/food_item.dart';
+import '../models/order_plan.dart';
 
 /// Singleton SQLite helper managing schema creation, JSON seeding, and queries.
 class DatabaseService {
@@ -102,5 +103,131 @@ class DatabaseService {
       items.add(FoodItem.fromMap(Map<String, dynamic>.from(row)));
     }
     return items;
+  }
+
+  /// Saves an order plan for [planDate] with [targetCost] and selected items.
+  /// Replaces any existing plan for the same [planDate] inside a transaction.
+  Future<void> saveOrderPlan({
+    required String planDate,
+    required double targetCost,
+    required Map<int, int> quantitiesByItemId,
+    required List<FoodItem> catalog,
+  }) async {
+    final db = await database;
+    final priceById = <int, double>{};
+    for (final item in catalog) {
+      if (item.id != null) {
+        priceById[item.id!] = item.price;
+      }
+    }
+
+    await db.transaction((txn) async {
+      await txn.delete(
+        'order_plans',
+        where: 'plan_date = ?',
+        whereArgs: [planDate],
+      );
+
+      final int planId = await txn.insert('order_plans', {
+        'plan_date': planDate,
+        'target_cost': targetCost,
+      });
+
+      final batch = txn.batch();
+      quantitiesByItemId.forEach((int foodItemId, int qty) {
+        if (qty > 0 && priceById.containsKey(foodItemId)) {
+          batch.insert('order_plan_items', {
+            'plan_id': planId,
+            'food_item_id': foodItemId,
+            'quantity': qty,
+            'unit_price': priceById[foodItemId]!,
+          });
+        }
+      });
+      await batch.commit(noResult: true);
+    });
+  }
+
+  /// Queries a single order plan for [planDate], returning null if none exists.
+  Future<OrderPlan?> getOrderPlanByDate(String planDate) async {
+    final db = await database;
+    final planRows = await db.query(
+      'order_plans',
+      where: 'plan_date = ?',
+      whereArgs: [planDate],
+      limit: 1,
+    );
+    if (planRows.isEmpty) return null;
+
+    final planRow = planRows.first;
+    final int planId = planRow['id'] as int;
+    final items = await _getItemsForPlan(db, planId);
+
+    return OrderPlan(
+      id: planId,
+      planDate: planRow['plan_date'] as String,
+      targetCost: (planRow['target_cost'] as num).toDouble(),
+      items: items,
+    );
+  }
+
+  /// Fetches all saved order plans ordered by date descending.
+  Future<List<OrderPlan>> getAllOrderPlansOrderedDesc() async {
+    final db = await database;
+    final planRows = await db.query(
+      'order_plans',
+      orderBy: 'plan_date DESC',
+    );
+
+    final plans = <OrderPlan>[];
+    for (final planRow in planRows) {
+      final int planId = planRow['id'] as int;
+      final items = await _getItemsForPlan(db, planId);
+      plans.add(
+        OrderPlan(
+          id: planId,
+          planDate: planRow['plan_date'] as String,
+          targetCost: (planRow['target_cost'] as num).toDouble(),
+          items: items,
+        ),
+      );
+    }
+    return plans;
+  }
+
+  /// Loads line items for [planId] joined with menu item names.
+  Future<List<OrderPlanItemLine>> _getItemsForPlan(
+      Database db,
+      int planId,
+      ) async {
+    final rows = await db.rawQuery(
+      '''
+      SELECT
+        opi.id,
+        opi.plan_id,
+        opi.food_item_id,
+        opi.quantity,
+        opi.unit_price,
+        COALESCE(fi.name, 'Menu Item #' || opi.food_item_id) AS item_name
+      FROM order_plan_items opi
+      LEFT JOIN food_items fi ON fi.id = opi.food_item_id
+      WHERE opi.plan_id = ?
+      ORDER BY opi.id ASC
+      ''',
+      [planId],
+    );
+
+    return rows
+        .map(
+          (row) => OrderPlanItemLine(
+        id: row['id'] as int?,
+        planId: row['plan_id'] as int?,
+        foodItemId: row['food_item_id'] as int,
+        itemName: row['item_name'] as String,
+        quantity: row['quantity'] as int,
+        unitPrice: (row['unit_price'] as num).toDouble(),
+      ),
+    )
+        .toList();
   }
 }
