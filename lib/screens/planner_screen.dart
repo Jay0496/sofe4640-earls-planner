@@ -148,131 +148,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
 
   /// Opens a dialog to add a new menu item or edit an [existing] food item.
   Future<void> _openFoodItemDialog({FoodItem? existing}) async {
-    final TextEditingController nameController = TextEditingController(
-      text: existing?.name ?? '',
-    );
-    final TextEditingController categoryController = TextEditingController(
-      text: existing?.category ?? 'Mains',
-    );
-    final TextEditingController priceController = TextEditingController(
-      text: existing != null ? existing.price.toStringAsFixed(2) : '',
-    );
-    String? formError;
-
     final bool? saved = await showDialog<bool>(
       context: context,
-      builder: (BuildContext dialogContext) {
-        return StatefulBuilder(
-          builder: (BuildContext context, StateSetter setDialogState) {
-            return AlertDialog(
-              title: Text(
-                existing == null ? 'Add Menu Item' : 'Edit Menu Item',
-              ),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextField(
-                      controller: nameController,
-                      decoration: const InputDecoration(labelText: 'Item Name'),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: categoryController,
-                      decoration: const InputDecoration(labelText: 'Category'),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: priceController,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                      decoration: const InputDecoration(
-                        labelText: 'Price (\$)',
-                        prefixText: '\$ ',
-                      ),
-                    ),
-                    if (formError != null) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        formError!,
-                        style: const TextStyle(
-                          color: Color(0xFF93000A),
-                          fontSize: 12.5,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(dialogContext).pop(false),
-                  child: const Text('Cancel'),
-                ),
-                ElevatedButton(
-                  onPressed: () async {
-                    final String name = nameController.text.trim();
-                    final String category = categoryController.text.trim();
-                    final double? price = double.tryParse(
-                      priceController.text.trim(),
-                    );
-
-                    if (name.isEmpty || category.isEmpty) {
-                      setDialogState(() {
-                        formError = 'Name and category are required.';
-                      });
-                      return;
-                    }
-                    if (price == null ||
-                        price.isNaN ||
-                        price.isInfinite ||
-                        price < 0) {
-                      setDialogState(() {
-                        formError = 'Enter a valid price (0.00 or higher).';
-                      });
-                      return;
-                    }
-
-                    try {
-                      if (existing == null) {
-                        await DatabaseService.instance.insertFoodItem(
-                          FoodItem(
-                            name: name,
-                            category: category,
-                            price: price,
-                          ),
-                        );
-                      } else {
-                        await DatabaseService.instance.updateFoodItem(
-                          FoodItem(
-                            id: existing.id,
-                            name: name,
-                            category: category,
-                            price: price,
-                          ),
-                        );
-                      }
-                      if (!dialogContext.mounted) return;
-                      Navigator.of(dialogContext).pop(true);
-                    } catch (e) {
-                      setDialogState(() {
-                        formError = 'Could not save item: $e';
-                      });
-                    }
-                  },
-                  child: const Text('Save'),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      builder: (_) => MenuItemDialog(existing: existing),
     );
-
-    nameController.dispose();
-    categoryController.dispose();
-    priceController.dispose();
 
     if (saved == true) {
       await _loadFoodItems();
@@ -840,6 +719,167 @@ class _PlannerScreenState extends State<PlannerScreen> {
                 ),
               ],
             ),
+    );
+  }
+}
+
+/// Keeps form state and controllers attached to the dialog route's lifecycle.
+class MenuItemDialog extends StatefulWidget {
+  const MenuItemDialog({super.key, this.existing});
+
+  final FoodItem? existing;
+
+  @override
+  State<MenuItemDialog> createState() => _MenuItemDialogState();
+}
+
+class _MenuItemDialogState extends State<MenuItemDialog> {
+  late final TextEditingController _nameController;
+  late final TextEditingController _categoryController;
+  late final TextEditingController _priceController;
+
+  String? _formError;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final FoodItem? existing = widget.existing;
+    _nameController = TextEditingController(text: existing?.name ?? '');
+    _categoryController = TextEditingController(
+      text: existing?.category ?? 'Mains',
+    );
+    _priceController = TextEditingController(
+      text: existing != null ? existing.price.toStringAsFixed(2) : '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _categoryController.dispose();
+    _priceController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _dismissKeyboard() async {
+    FocusScope.of(context).unfocus();
+
+    // Let Android finish updating the dialog's viewInsets before popping it.
+    for (int frame = 0; frame < 30; frame++) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || MediaQuery.viewInsetsOf(context).bottom == 0) return;
+    }
+  }
+
+  Future<void> _save() async {
+    if (_isSaving) return;
+
+    final String name = _nameController.text.trim();
+    final String category = _categoryController.text.trim();
+    final double? price = double.tryParse(_priceController.text.trim());
+
+    if (name.isEmpty || category.isEmpty) {
+      setState(() {
+        _formError = 'Name and category are required.';
+      });
+      return;
+    }
+    if (price == null || price.isNaN || price.isInfinite || price < 0) {
+      setState(() {
+        _formError = 'Enter a valid price (0.00 or higher).';
+      });
+      return;
+    }
+
+    setState(() {
+      _isSaving = true;
+      _formError = null;
+    });
+
+    await _dismissKeyboard();
+    if (!mounted) return;
+
+    try {
+      final FoodItem item = FoodItem(
+        id: widget.existing?.id,
+        name: name,
+        category: category,
+        price: price,
+      );
+      if (widget.existing == null) {
+        await DatabaseService.instance.insertFoodItem(item);
+      } else {
+        await DatabaseService.instance.updateFoodItem(item);
+      }
+
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _formError = 'Could not save item: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isEditing = widget.existing != null;
+
+    return AlertDialog(
+      title: Text(isEditing ? 'Edit Menu Item' : 'Add Menu Item'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _nameController,
+              enabled: !_isSaving,
+              decoration: const InputDecoration(labelText: 'Item Name'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _categoryController,
+              enabled: !_isSaving,
+              decoration: const InputDecoration(labelText: 'Category'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _priceController,
+              enabled: !_isSaving,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'Price (\$)',
+                prefixText: '\$ ',
+              ),
+            ),
+            if (_formError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _formError!,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.error,
+                  fontSize: 12.5,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          onPressed: _isSaving ? null : _save,
+          child: Text(_isSaving ? 'Saving…' : 'Save'),
+        ),
+      ],
     );
   }
 }
